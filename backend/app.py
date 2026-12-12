@@ -82,22 +82,12 @@ def detect_acoustic_signature(audio: np.ndarray, sample_rate: int = SAMPLE_RATE)
         centroid = 0.0
         flatness = 0.0
 
-    # Classify using spectral flatness + dominant/centroid frequency
-    score_freq = 0.4 * dom_freq + 0.6 * centroid
-    if flatness < 0.30:
-        if score_freq < 350:
-            label = "Vessel / Ship Engine"
-        elif score_freq < 1000:
-            label = "Sonar / Marine Mammal"
-        else:
-            label = "Dolphin / Bio-Acoustic"
+    if dom_freq < 350:
+        label = "Vessel / Ship Engine"
+    elif dom_freq < 1000:
+        label = "Sonar / Marine Mammal"
     else:
-        if score_freq < 400:
-            label = "Vessel / Hull Rumble"
-        elif score_freq < 1100:
-            label = "Propeller / Cavitation"
-        else:
-            label = "Dolphin Clicks / Bio-Acoustic"
+        label = "Dolphin / Bio-Acoustic"
 
     return {
         "dominant_freq_hz": round(dom_freq, 1),

@@ -184,6 +184,7 @@ def separate_synthetic(req: SyntheticRequest):
         "mask_b": mask_b,
         "snr_gain_a": snr_est_a - snr_mix_a,
         "snr_gain_b": snr_est_b - snr_mix_b,
+        "detect_mix": detect_acoustic_signature(mix, SAMPLE_RATE),
         "detect_a": detect_acoustic_signature(audio_a, SAMPLE_RATE),
         "detect_b": detect_acoustic_signature(audio_b, SAMPLE_RATE),
         "accuracy_pct": accuracy_pct,
@@ -201,7 +202,7 @@ async def separate_upload(file: UploadFile = File(...)):
     audio = audio / max_val
     audio = audio[: SAMPLES * 2]
 
-    audio_a, audio_b, mix_mag, mask_a, mask_b, accuracy_pct = run_cnn_separation(audio, adaptive_refine=True)
+    audio_a, audio_b, mix_mag, mask_a, mask_b, accuracy_pct = run_cnn_separation(audio, adaptive_refine=False)
     return {
         "mix_wav": numpy_to_wav_base64(audio, sr),
         "source_a_wav": numpy_to_wav_base64(audio_a, sr),
@@ -209,6 +210,7 @@ async def separate_upload(file: UploadFile = File(...)):
         "mix_mag": mix_mag,
         "mask_a": mask_a,
         "mask_b": mask_b,
+        "detect_mix": detect_acoustic_signature(audio, sr),
         "detect_a": detect_acoustic_signature(audio_a, sr),
         "detect_b": detect_acoustic_signature(audio_b, sr),
         "accuracy_pct": accuracy_pct,

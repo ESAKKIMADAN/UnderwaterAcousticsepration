@@ -32,6 +32,7 @@ export interface SeparationResult {
   snrMixB?: number;
   snrEstB?: number;
   snrGainB?: number;
+  detectMix?: AcousticDetection;
   detectA?: AcousticDetection;
   detectB?: AcousticDetection;
   accuracyPct?: number;

@@ -91,6 +91,7 @@ export function App() {
           maskB: data.mask_b.map((r: number[]) => new Float32Array(r)),
           snrGainA: data.snr_gain_a,
           snrGainB: data.snr_gain_b,
+          detectMix: data.detect_mix,
           detectA: data.detect_a,
           detectB: data.detect_b,
           accuracyPct: data.accuracy_pct,
@@ -200,6 +201,7 @@ export function App() {
             mixMag: data.mix_mag.map((r: number[]) => new Float32Array(r)),
             maskA: data.mask_a.map((r: number[]) => new Float32Array(r)),
             maskB: data.mask_b.map((r: number[]) => new Float32Array(r)),
+            detectMix: data.detect_mix,
             detectA: data.detect_a,
             detectB: data.detect_b,
             accuracyPct: data.accuracy_pct,
@@ -273,6 +275,7 @@ export function App() {
             mixMag: data.mix_mag.map((r: number[]) => new Float32Array(r)),
             maskA: data.mask_a.map((r: number[]) => new Float32Array(r)),
             maskB: data.mask_b.map((r: number[]) => new Float32Array(r)),
+            detectMix: data.detect_mix,
             detectA: data.detect_a,
             detectB: data.detect_b,
             accuracyPct: data.accuracy_pct,
@@ -720,6 +723,21 @@ export function App() {
                     </h3>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                    {result.detectMix && (
+                      <span
+                        className="font-mono"
+                        style={{
+                          fontSize: '0.73rem',
+                          padding: '3px 9px',
+                          borderRadius: '6px',
+                          background: 'rgba(0, 217, 245, 0.14)',
+                          color: 'var(--sonar-cyan)',
+                          border: '1px solid rgba(0, 217, 245, 0.35)',
+                        }}
+                      >
+                        CLASS: {result.detectMix.label} ({result.detectMix.dominant_freq_hz} Hz)
+                      </span>
+                    )}
                     {result.accuracyPct !== undefined && (
                       <span
                         className="font-mono"

@@ -91,8 +91,14 @@ class KaggleAudioDataset(Dataset):
         for _ in range(size):
             if n_clips >= 2:
                 i, j = np.random.choice(n_clips, size=2, replace=False)
-                a = clips[i]
-                b = clips[j]
+                c1, c2 = clips[i], clips[j]
+                # Order pair by spectral centroid so Source A is lower-freq and Source B is higher-freq
+                f1 = np.abs(np.fft.rfft(c1))
+                f2 = np.abs(np.fft.rfft(c2))
+                freqs = np.fft.rfftfreq(len(c1), d=1.0 / SAMPLE_RATE)
+                cent1 = float(np.sum(freqs * f1) / (np.sum(f1) + 1e-8))
+                cent2 = float(np.sum(freqs * f2) / (np.sum(f2) + 1e-8))
+                a, b = (c1, c2) if cent1 <= cent2 else (c2, c1)
             else:
                 a = generate_sound(80, 250)
                 b = generate_sound(350, 900)

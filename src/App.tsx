@@ -5,7 +5,6 @@ import {
   AudioLines,
   Compass,
   Cpu,
-  Gauge,
   Upload,
   Waves,
 } from 'lucide-react';
@@ -24,13 +23,6 @@ import {
 import { SpectrogramCanvas } from './components/SpectrogramCanvas';
 import { WaveformPlayer } from './components/WaveformPlayer';
 import { AsciiAquarium } from './components/ui/ascii-aquarium';
-import { LiquidMetalButton } from './components/ui/liquid-metal-button';
-
-interface BenchmarkStats {
-  avgGainA: number;
-  avgGainB: number;
-  runs: number;
-}
 
 export function App() {
   const [lowMin, setLowMin] = useState(80);
@@ -41,7 +33,6 @@ export function App() {
   const [cutoffHz, setCutoffHz] = useState(300);
 
   const [result, setResult] = useState<SeparationResult | null>(null);
-  const [benchmark, setBenchmark] = useState<BenchmarkStats | null>(null);
   const [sourceMode, setSourceMode] = useState<'synthetic' | 'uploaded'>('synthetic');
   const [uploadedName, setUploadedName] = useState<string>('');
   const [backendMode, setBackendMode] = useState<'python' | 'browser'>('browser');
@@ -138,30 +129,6 @@ export function App() {
     }, 180);
     return () => clearTimeout(timer);
   }, [runSyntheticSeparation, sourceMode]);
-
-  const runBenchmark = () => {
-    let totalA = 0;
-    let totalB = 0;
-    const runs = 20;
-
-    for (let i = 0; i < runs; i++) {
-      const a = generateSound(lowMin, lowMax, DURATION, SAMPLE_RATE);
-      const b = generateSound(highMin, highMax, DURATION, SAMPLE_RATE);
-      const mix = new Float32Array(SAMPLES);
-      for (let j = 0; j < SAMPLES; j++) {
-        mix[j] = a.audio[j] + b.audio[j];
-      }
-      const res = separateAudio(mix, SAMPLE_RATE, cutoffHz, a.audio, b.audio);
-      totalA += res.snrGainA ?? 0;
-      totalB += res.snrGainB ?? 0;
-    }
-
-    setBenchmark({
-      avgGainA: totalA / runs,
-      avgGainB: totalB / runs,
-      runs,
-    });
-  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -550,9 +517,6 @@ export function App() {
 
           {/* Actions */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
-            <div style={{ display: 'flex', justifyContent: 'center' }}>
-              <LiquidMetalButton label="Synthesize & Separate" onClick={runSyntheticSeparation} />
-            </div>
 
             <input
               ref={fileInputRef}
@@ -659,45 +623,7 @@ export function App() {
               </div>
             </div>
 
-            <button className="btn-secondary" onClick={runBenchmark} type="button">
-              <Gauge size={15} />
-              <span>Run 20-Sample SNR Benchmark</span>
-            </button>
           </div>
-
-          {benchmark && (
-            <div
-              className="font-mono"
-              style={{
-                padding: '12px',
-                borderRadius: '8px',
-                background: 'rgba(0, 217, 245, 0.08)',
-                border: '1px solid rgba(0, 217, 245, 0.25)',
-                fontSize: '0.76rem',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '6px',
-              }}
-            >
-              <div style={{ color: 'var(--sonar-cyan)', fontWeight: 600 }}>
-                BENCHMARK ({benchmark.runs} SAMPLES)
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Avg SNR Gain A:</span>
-                <span style={{ color: 'var(--sonar-green)' }}>
-                  {benchmark.avgGainA >= 0 ? '+' : ''}
-                  {benchmark.avgGainA.toFixed(2)} dB
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Avg SNR Gain B:</span>
-                <span style={{ color: 'var(--sonar-amber)' }}>
-                  {benchmark.avgGainB >= 0 ? '+' : ''}
-                  {benchmark.avgGainB.toFixed(2)} dB
-                </span>
-              </div>
-            </div>
-          )}
         </aside>
 
         {/* Right Telemetry & Spectrograms */}

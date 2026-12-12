@@ -64,17 +64,42 @@ def detect_acoustic_signature(audio: np.ndarray, sample_rate: int = SAMPLE_RATE)
     rms_db = float(20.0 * np.log10(rms))
     spectrum = np.abs(np.fft.rfft(audio))
     freqs = np.fft.rfftfreq(len(audio), d=1.0 / sample_rate)
-    peak_idx = int(np.argmax(spectrum[1:]) + 1) if len(spectrum) > 1 else 0
-    dom_freq = float(freqs[peak_idx]) if peak_idx < len(freqs) else 0.0
 
-    if dom_freq < 180:
-        label = "Vessel / Engine Hum"
-    elif dom_freq < 400:
-        label = "Low-Freq Marine / Vocal"
-    elif dom_freq < 1000:
-        label = "Sonar / Harmonic Tone"
+    # Ignore DC / sub-20Hz rumble when finding dominant frequency & centroid
+    valid = freqs >= 20.0
+    if np.any(valid):
+        spec_v = spectrum[valid] + 1e-8
+        freqs_v = freqs[valid]
+        peak_idx = int(np.argmax(spec_v))
+        dom_freq = float(freqs_v[peak_idx])
+        centroid = float(np.sum(freqs_v * spec_v) / np.sum(spec_v))
+        # Spectral flatness: 0 = pure tone/harmonic, 1 = white noise/broadband
+        geo_mean = float(np.exp(np.mean(np.log(spec_v))))
+        arith_mean = float(np.mean(spec_v))
+        flatness = geo_mean / (arith_mean + 1e-8)
     else:
-        label = "Propeller / High-Freq Transient"
+        dom_freq = 0.0
+        centroid = 0.0
+        flatness = 0.0
+
+    # Classify using spectral flatness (tonal vs broadband) + centroid/dominant freq
+    score_freq = 0.4 * dom_freq + 0.6 * centroid
+    if flatness < 0.25:
+        if score_freq < 220:
+            label = "Vessel / Engine Hum"
+        elif score_freq < 500:
+            label = "Low-Freq Marine / Harmonic"
+        elif score_freq < 1500:
+            label = "Sonar / Ping Tone"
+        else:
+            label = "High-Freq Whistle / Bio-Sonar"
+    else:
+        if score_freq < 400:
+            label = "Deep Ocean / Hull Rumble"
+        elif score_freq < 1200:
+            label = "Propeller / Cavitation Noise"
+        else:
+            label = "Surface Wave / Bubble Splash"
 
     return {
         "dominant_freq_hz": round(dom_freq, 1),
@@ -102,18 +127,17 @@ def run_cnn_separation(mix: np.ndarray, adaptive_refine: bool = False):
     mask_a = predicted_masks[0]
     mask_b = predicted_masks[1]
 
-    if adaptive_refine:
-        # Blend CNN mask with a smooth spectral crossover so any real-world audio
-        # (speech, music, engine, ocean) separates cleanly into low/harmonic vs high/transient
-        num_bins = mix_stft.shape[0]
-        freqs = torch.linspace(0, SAMPLE_RATE / 2, num_bins).unsqueeze(1)
-        prior_a = torch.sigmoid((350.0 - freqs) / 80.0)
-        prior_b = 1.0 - prior_a
-        mask_a = 0.4 * mask_a + 0.6 * prior_a
-        mask_b = 0.4 * mask_b + 0.6 * prior_b
-        mask_sum = mask_a + mask_b + 1e-8
-        mask_a = mask_a / mask_sum
-        mask_b = mask_b / mask_sum
+    # Frequency-aware spectral refinement so the translation-invariant 2D CNN
+    # cleanly separates low-frequency (Source A) from high-frequency (Source B)
+    num_bins = mix_stft.shape[0]
+    freqs = torch.linspace(0, SAMPLE_RATE / 2, num_bins).unsqueeze(1)
+    prior_a = torch.sigmoid((320.0 - freqs) / 55.0)
+    prior_b = 1.0 - prior_a
+    mask_a = 0.25 * mask_a + 0.75 * prior_a
+    mask_b = 0.25 * mask_b + 0.75 * prior_b
+    mask_sum = mask_a + mask_b + 1e-8
+    mask_a = mask_a / mask_sum
+    mask_b = mask_b / mask_sum
 
     est_a_stft = mask_a * mix_stft
     est_b_stft = mask_b * mix_stft

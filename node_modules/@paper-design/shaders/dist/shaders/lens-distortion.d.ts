@@ -1,0 +1,98 @@
+import type { ShaderMotionParams } from '../shader-mount.js';
+import { type ShaderSizingParams, type ShaderSizingUniforms } from '../shader-sizing.js';
+export declare const lensDistortionMeta: {
+    readonly maxSamples: 50;
+};
+/**
+ *
+ * Lens Distortion image filter separates an image into shifting color layers
+ * (recreating the chromatic aberration of a lens) and warps the image geometry,
+ * curving it outward or inward like barrel and pincushion distortion.
+ *
+ * Fragment shader uniforms:
+ * - u_image (sampler2D): Source image texture, premultiplied alpha
+ * - u_imageAspectRatio (float): Aspect ratio of the source image
+ * - u_spread (float): Color split strength, how far the layers are pushed apart; the master control for chromatic aberration: at 0 there is no split and other color controls do nothing (no limits, recommended 0 to 1)
+ * - u_bias (float): Color distribution along the spread: 0 = even, toward ±1 = bunched at one end of the fan and spread out at the other, needs spread > 0, count > 2 (no limits, recommended -1 to 1)
+ * - u_angle (float): Angle of the color spread in degrees, needs spread > 0, perspective < 1
+ * - u_perspective (float): Spread direction: 0 = straight line along angle, 1 = radial burst from the center, needs spread > 0 (no limits, recommended 0 to 1)
+ * - u_count (float): Number of color layers in the spread: more blend into a blur, fewer stay as separate ghost copies, needs spread > 0 (2 to 50, integer)
+ * - u_dispersion (float): Color dispersion: 1 = each layer gets its own spectrum color for a chromatic aberration look, 0 = all layers keep the image color for a plain blur, needs spread > 0 (min 0, recommended 0 to 1)
+ * - u_dispersionShift (float): Where dispersion applies: 0 = whole image, -1 = soft circular center zone only, 1 = edges only, needs spread > 0, dispersion > 0 (no limits, recommended -1 to 1)
+ * - u_dispersionColor (float): Rotates the colors around the hue wheel, 0 to 1 for a full turn, needs spread > 0, dispersion > 0 (0 to 1)
+ * - u_focusCenter (float): Reduces the spread in a circular center zone: 0 = full spread, higher = layers move closer, creating a focus illusion, needs spread > 0 (0 to 1)
+ * - u_focusEdges (float): Reduces the spread along the image edges: 0 = full spread, 1 = original image at the edges whatever the spread, needs spread > 0 (0 to 1)
+ * - u_swirl (float): Bends the spread around the image center so layers trail along circles like a vortex; each layer rotates by an angle growing along the spread, fading out beyond the inscribed circle, needs spread > 0 (no limits, recommended -1 to 1)
+ * - u_noise (float): Noise distortion over the spread direction within the spread distance, needs spread > 0 (min 0, recommended 0 to 1)
+ * - u_noiseFrequency (float): Noise frequency (scale), higher value gives more detailed distortion, needs spread > 0, noise > 0 (min 0, recommended 0 to 1)
+ * - u_noiseOffset (float): Moves the noise diagonally; works as a seed for a different scatter, needs spread > 0, noise > 0 (no limits, recommended 0 to 1)
+ * - u_lensBulge (float): Lens warp of the image geometry, applied before the color spread: 0 = flat, positive = fisheye bulge, negative = pincushion; strong positive values fade the corners (no limits, recommended -1 to 1)
+ * - u_lensCircle (float): Squeezes pixels outside the circle inward: 0 = off, 1 = exact circular image at any lensBulge; near the rim it also makes the spread radial and damps it, keeping the edge clean (no limits, recommended 0 to 1)
+ * - u_grainMixer (float): Scatters the spread with grain noise, breaking up the edges of the colored layers, needs spread > 0 (min 0, recommended 0 to 1)
+ * - u_grainOverlay (float): Post-processing b/w grain overlay (min 0, recommended 0 to 1)
+ * - u_imageX (float): Pans the image horizontally behind the effect without moving the effect, 0 = centered (no limits, recommended -1 to 1)
+ * - u_imageY (float): Pans the image vertically behind the effect without moving the effect, 0 = centered (no limits, recommended -1 to 1)
+ *
+ * Vertex shader outputs (used in fragment shader):
+ * - v_imageUV (vec2): Image UV coordinates with global sizing (rotation, scale, offset, etc) applied
+ *
+ * Vertex shader uniforms:
+ * - u_resolution (vec2): Canvas resolution in pixels
+ * - u_pixelRatio (float): Device pixel ratio
+ * - u_originX (float): Reference point for positioning world width in the canvas (0 to 1)
+ * - u_originY (float): Reference point for positioning world height in the canvas (0 to 1)
+ * - u_fit (float): How to fit the rendered shader into the canvas dimensions (0 = none, 1 = contain, 2 = cover)
+ * - u_scale (float): Overall zoom level of the graphics
+ * - u_rotation (float): Overall rotation angle of the graphics in degrees
+ * - u_offsetX (float): Horizontal offset of the graphics center (no limits, recommended -1 to 1)
+ * - u_offsetY (float): Vertical offset of the graphics center (no limits, recommended -1 to 1)
+ * - u_imageAspectRatio (float): Aspect ratio of the source image
+ *
+ */
+export declare const lensDistortionFragmentShader: string;
+export interface LensDistortionUniforms extends ShaderSizingUniforms {
+    u_image: HTMLImageElement | string | undefined;
+    u_spread: number;
+    u_bias: number;
+    u_angle: number;
+    u_perspective: number;
+    u_count: number;
+    u_dispersion: number;
+    u_dispersionShift: number;
+    u_dispersionColor: number;
+    u_focusCenter: number;
+    u_focusEdges: number;
+    u_swirl: number;
+    u_noise: number;
+    u_noiseFrequency: number;
+    u_noiseOffset: number;
+    u_lensBulge: number;
+    u_lensCircle: number;
+    u_grainMixer: number;
+    u_grainOverlay: number;
+    u_imageX: number;
+    u_imageY: number;
+}
+export interface LensDistortionParams extends ShaderSizingParams, ShaderMotionParams {
+    image?: HTMLImageElement | string;
+    spread?: number;
+    bias?: number;
+    angle?: number;
+    perspective?: number;
+    count?: number;
+    dispersion?: number;
+    dispersionShift?: number;
+    dispersionColor?: number;
+    focusCenter?: number;
+    focusEdges?: number;
+    swirl?: number;
+    noise?: number;
+    noiseFrequency?: number;
+    noiseOffset?: number;
+    lensBulge?: number;
+    lensCircle?: number;
+    grainMixer?: number;
+    grainOverlay?: number;
+    imageX?: number;
+    imageY?: number;
+}

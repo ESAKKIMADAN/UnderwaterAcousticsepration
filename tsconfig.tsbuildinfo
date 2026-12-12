@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/audio/dsp.ts","./src/components/spectrogramcanvas.tsx","./src/components/waveformplayer.tsx","./src/components/ui/ascii-aquarium.tsx","./src/components/ui/liquid-metal-button.tsx"],"version":"5.6.3"}

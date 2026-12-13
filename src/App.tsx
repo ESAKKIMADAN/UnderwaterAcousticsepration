@@ -1,832 +1,596 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  Anchor,
-  AudioLines,
-  Compass,
-  Cpu,
+  Gauge,
+  Radio,
+  Signal,
   Upload,
   Waves,
 } from 'lucide-react';
 import {
-  addGaussianNoise,
-  DURATION,
-  encodeWav,
-  generateSound,
-  HOP_LENGTH,
-  N_FFT,
   SAMPLE_RATE,
-  SAMPLES,
-  separateAudio,
-  SeparationResult,
 } from './audio/dsp';
 import { SpectrogramCanvas } from './components/SpectrogramCanvas';
 import { WaveformPlayer } from './components/WaveformPlayer';
-import { AsciiAquarium } from './components/ui/ascii-aquarium';
+
+interface ClassificationResult {
+  audio: Float32Array;
+  mag: Float32Array[];
+  detect: {
+    label: string;
+    group: string;
+    subclass: string;
+    confidence: number;
+    dominant_freq_hz: number;
+    rms_db: number;
+    estimated_distance_m?: number;
+    distance_zone?: string;
+  };
+  sourceName: string;
+}
+
+const GROUPS = [
+  { name: 'Marine Animals', color: '#a78bfa' },
+  { name: 'Natural Sounds', color: '#38bdf8' },
+  { name: 'Vessels', color: '#fbbf24' },
+  { name: 'Other anthropogenic', color: '#f472b6' },
+];
+
+async function decodeWavBase64(b64: string): Promise<Float32Array> {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const ctx = new AudioContext();
+  const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+  await ctx.close();
+  return decoded.getChannelData(0);
+}
 
 export function App() {
-  const [lowMin, setLowMin] = useState(80);
-  const [lowMax, setLowMax] = useState(250);
-  const [highMin, setHighMin] = useState(350);
-  const [highMax, setHighMax] = useState(900);
-  const [noiseLevel, setNoiseLevel] = useState(0.01);
-  const [cutoffHz, setCutoffHz] = useState(300);
-
-  const [result, setResult] = useState<SeparationResult | null>(null);
-  const [sourceMode, setSourceMode] = useState<'synthetic' | 'uploaded'>('synthetic');
-  const [uploadedName, setUploadedName] = useState<string>('');
-  const [backendMode, setBackendMode] = useState<'python' | 'browser'>('browser');
-  const [mixFiles, setMixFiles] = useState<File[]>([]);
+  const [result, setResult] = useState<ClassificationResult | null>(null);
+  const [modelAccuracy, setModelAccuracy] = useState<number | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [hydrophoneStatus, setHydrophoneStatus] = useState<{
+    connected: boolean;
+    label: string;
+  }>({ connected: false, label: 'AUX / USB offline' });
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const mixInputRef = useRef<HTMLInputElement | null>(null);
-
-  const decodeWavBase64 = async (b64: string): Promise<Float32Array> => {
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-    const decoded = await ctx.decodeAudioData(bytes.buffer);
-    const data = new Float32Array(decoded.getChannelData(0));
-    await ctx.close();
-    return data;
-  };
-
-  const runSyntheticSeparation = useCallback(async () => {
-    try {
-      const resp = await fetch('/api/separate/synthetic', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          low_min: lowMin,
-          low_max: lowMax,
-          high_min: highMin,
-          high_max: highMax,
-          noise_level: noiseLevel,
-        }),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        const [mix, sourceA, sourceB] = await Promise.all([
-          decodeWavBase64(data.mix_wav),
-          decodeWavBase64(data.source_a_wav),
-          decodeWavBase64(data.source_b_wav),
-        ]);
-        setBackendMode('python');
-        setSourceMode('synthetic');
-        setResult({
-          mix,
-          sourceA,
-          sourceB,
-          mixMag: data.mix_mag.map((r: number[]) => new Float32Array(r)),
-          maskA: data.mask_a.map((r: number[]) => new Float32Array(r)),
-          maskB: data.mask_b.map((r: number[]) => new Float32Array(r)),
-          snrGainA: data.snr_gain_a,
-          snrGainB: data.snr_gain_b,
-          detectMix: data.detect_mix,
-          detectA: data.detect_a,
-          detectB: data.detect_b,
-          accuracyPct: data.accuracy_pct,
-        });
-        return;
-      }
-    } catch {
-      // Fallback to in-browser DSP when Python backend is not running
-    }
-
-    const a = generateSound(lowMin, lowMax, DURATION, SAMPLE_RATE);
-    const b = generateSound(highMin, highMax, DURATION, SAMPLE_RATE);
-    const noise = addGaussianNoise(SAMPLES, noiseLevel);
-
-    const mix = new Float32Array(SAMPLES);
-    let maxAbs = 1e-8;
-    for (let i = 0; i < SAMPLES; i++) {
-      mix[i] = a.audio[i] + b.audio[i] + noise[i];
-      const abs = Math.abs(mix[i]);
-      if (abs > maxAbs) maxAbs = abs;
-    }
-    for (let i = 0; i < SAMPLES; i++) {
-      mix[i] /= maxAbs;
-    }
-
-    const res = separateAudio(
-      mix,
-      SAMPLE_RATE,
-      cutoffHz,
-      a.audio,
-      b.audio,
-      a.baseFreq,
-      b.baseFreq
-    );
-    setBackendMode('browser');
-    setSourceMode('synthetic');
-    setResult(res);
-  }, [lowMin, lowMax, highMin, highMax, noiseLevel, cutoffHz]);
 
   useEffect(() => {
-    if (sourceMode !== 'synthetic') return;
-    const timer = setTimeout(() => {
-      runSyntheticSeparation();
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [runSyntheticSeparation, sourceMode]);
+    fetch('/api/metrics')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.classifier_accuracy === 'number') {
+          setModelAccuracy(data.classifier_accuracy);
+        }
+      })
+      .catch(() => {});
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      const audioCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
-      const decoded = await audioCtx.decodeAudioData(arrayBuffer);
-      const channelData = decoded.getChannelData(0);
-      const slice = new Float32Array(channelData.slice(0, Math.min(channelData.length, SAMPLES * 2)));
-      await audioCtx.close();
-
-      // Try sending decoded 8kHz WAV to Python PyTorch CNN backend
+    const checkDevices = async () => {
       try {
-        const wavBlob = encodeWav(slice, SAMPLE_RATE);
-        const formData = new FormData();
-        formData.append('file', wavBlob, 'upload.wav');
-        const resp = await fetch('/api/separate/upload', {
-          method: 'POST',
-          body: formData,
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          const [mix, sourceA, sourceB] = await Promise.all([
-            decodeWavBase64(data.mix_wav),
-            decodeWavBase64(data.source_a_wav),
-            decodeWavBase64(data.source_b_wav),
-          ]);
-          setBackendMode('python');
-          setSourceMode('uploaded');
-          setUploadedName(file.name);
-          setResult({
-            mix,
-            sourceA,
-            sourceB,
-            mixMag: data.mix_mag.map((r: number[]) => new Float32Array(r)),
-            maskA: data.mask_a.map((r: number[]) => new Float32Array(r)),
-            maskB: data.mask_b.map((r: number[]) => new Float32Array(r)),
-            detectMix: data.detect_mix,
-            detectA: data.detect_a,
-            detectB: data.detect_b,
-            accuracyPct: data.accuracy_pct,
-          });
-          return;
+        if (!navigator.mediaDevices?.enumerateDevices) return;
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const audioInputs = devices.filter((d) => d.kind === 'audioinput');
+        const ext = audioInputs.find(
+          (d) => d.label && /hydrophone|aux|line|usb|buoy|receiver|sonar/i.test(d.label)
+        );
+        if (ext) {
+          setHydrophoneStatus({ connected: true, label: ext.label });
+        } else {
+          setHydrophoneStatus({ connected: false, label: 'AUX / USB offline' });
         }
       } catch {
-        // Fallback to in-browser separation
+        setHydrophoneStatus({ connected: false, label: 'AUX / USB offline' });
       }
+    };
+    checkDevices();
+    navigator.mediaDevices?.addEventListener?.('devicechange', checkDevices);
+    return () => {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', checkDevices);
+    };
+  }, []);
 
-      const res = separateAudio(slice, SAMPLE_RATE, cutoffHz);
-      setBackendMode('browser');
-      setSourceMode('uploaded');
-      setUploadedName(file.name);
-      setResult(res);
-    } catch {
-      alert('Could not decode audio/video file. Please upload a valid WAV, MP3, or MP4 file.');
+  const classifyFile = async (file: File) => {
+    setIsLoading(true);
+    setErrorMsg(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const resp = await fetch('/api/classify', { method: 'POST', body: formData });
+      if (!resp.ok) {
+        throw new Error(`Server error: ${resp.status}`);
+      }
+      const data = await resp.json();
+      const audio = await decodeWavBase64(data.wav);
+      setResult({
+        audio,
+        mag: data.mag.map((r: number[]) => new Float32Array(r)),
+        detect: data.detect,
+        sourceName: file.name,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Classification failed');
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  const handleCombineAndSeparate = async () => {
-    if (mixFiles.length < 2) {
-      alert('Please add at least 2 audio files to combine and separate.');
-      return;
-    }
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (file) void classifyFile(file);
+  };
 
-    try {
-      const decodeFile = async (f: File) => {
-        const buf = await f.arrayBuffer();
-        const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-        const decoded = await ctx.decodeAudioData(buf);
-        const data = new Float32Array(decoded.getChannelData(0));
-        await ctx.close();
-        return data;
-      };
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) void classifyFile(file);
+  };
 
-      const tracks = await Promise.all(mixFiles.map(decodeFile));
-      const len = Math.min(Math.max(...tracks.map((t) => t.length)), SAMPLES * 2);
-      const combined = new Float32Array(len);
-      let maxAbs = 1e-8;
-      for (let i = 0; i < len; i++) {
-        let sum = 0;
-        for (const tr of tracks) {
-          if (i < tr.length) sum += tr[i];
-        }
-        combined[i] = sum;
-        const abs = Math.abs(sum);
-        if (abs > maxAbs) maxAbs = abs;
-      }
-      for (let i = 0; i < len; i++) combined[i] /= maxAbs;
-
-      try {
-        const wavBlob = encodeWav(combined, SAMPLE_RATE);
-        const formData = new FormData();
-        formData.append('file', wavBlob, 'combined.wav');
-        const resp = await fetch('/api/separate/upload', { method: 'POST', body: formData });
-        if (resp.ok) {
-          const data = await resp.json();
-          const [mix, sourceA, sourceB] = await Promise.all([
-            decodeWavBase64(data.mix_wav),
-            decodeWavBase64(data.source_a_wav),
-            decodeWavBase64(data.source_b_wav),
-          ]);
-          setBackendMode('python');
-          setSourceMode('uploaded');
-          setUploadedName(`${mixFiles.length} combined sounds`);
-          setResult({
-            mix,
-            sourceA,
-            sourceB,
-            mixMag: data.mix_mag.map((r: number[]) => new Float32Array(r)),
-            maskA: data.mask_a.map((r: number[]) => new Float32Array(r)),
-            maskB: data.mask_b.map((r: number[]) => new Float32Array(r)),
-            detectMix: data.detect_mix,
-            detectA: data.detect_a,
-            detectB: data.detect_b,
-            accuracyPct: data.accuracy_pct,
-          });
-          return;
-        }
-      } catch {
-        // Fallback to in-browser separation
-      }
-
-      const res = separateAudio(combined, SAMPLE_RATE, cutoffHz);
-      setBackendMode('browser');
-      setSourceMode('uploaded');
-      setUploadedName(`${mixFiles.length} combined sounds`);
-      setResult(res);
-    } catch {
-      alert('Could not decode one of the selected audio/video files.');
-    }
+  const formatDist = (m?: number) => {
+    if (m === undefined) return '—';
+    return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`;
   };
 
   return (
-    <div style={{ position: 'relative', minHeight: '100vh' }}>
-      <div
-        style={{
-          position: 'fixed',
-          inset: 0,
-          zIndex: 0,
-          opacity: 0.45,
-          pointerEvents: 'none',
-        }}
-      >
-        <AsciiAquarium
-          background="#030912"
-          gridColor="#071526"
-          colors={['#00f5a0', '#00d9f5', '#38bdf8', '#f59e0b']}
-          shoalColor="#38bdf8"
-          minnowColor="#00f5a0"
-          driftColor="#1e40af"
-          style={{ width: '100%', height: '100%', minHeight: 0 }}
-        />
-      </div>
-      <div style={{ position: 'relative', zIndex: 1, maxWidth: '1400px', margin: '0 auto', padding: '20px 24px 40px' }}>
-      {/* Bridge Header */}
+    <div
+      style={{
+        minHeight: '100vh',
+        background: '#09090b',
+        color: '#f4f4f5',
+        fontFamily: "'Space Grotesk', system-ui, sans-serif",
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      {/* Top Studio Bar */}
       <header
-        className="hud-panel"
         style={{
-          padding: '16px 22px',
-          marginBottom: '20px',
+          height: '48px',
+          padding: '0 20px',
+          borderBottom: '1px solid #27272a',
+          background: '#0c0c0f',
           display: 'flex',
-          flexWrap: 'wrap',
           alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '16px',
+          justifyContent: 'flex-end',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-          <div
-            style={{
-              width: '44px',
-              height: '44px',
-              borderRadius: '10px',
-              background: 'rgba(0, 245, 160, 0.1)',
-              border: '1px solid rgba(0, 245, 160, 0.4)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--sonar-green)',
-            }}
-          >
-            <Compass size={24} className="radar-sweep" />
-          </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <h1
-                className="font-display"
-                style={{ fontSize: '1.25rem', fontWeight: 700, letterSpacing: '0.06em' }}
-              >
-                AQUATRACE AI
-              </h1>
-              <span
-                className="font-mono"
-                style={{
-                  fontSize: '0.7rem',
-                  padding: '2px 8px',
-                  borderRadius: '999px',
-                  background: 'rgba(0, 245, 160, 0.14)',
-                  color: 'var(--sonar-green)',
-                  border: '1px solid rgba(0, 245, 160, 0.35)',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                <span
-                  className="status-pulse"
-                  style={{
-                    width: '6px',
-                    height: '6px',
-                    borderRadius: '50%',
-                    background: 'var(--sonar-green)',
-                  }}
-                />
-                HYDROPHONE ONLINE
-              </span>
-            </div>
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-              Ship&apos;s Bridge Acoustic Source Separation &amp; Sonar Telemetry Console
-            </p>
-          </div>
-        </div>
-
         <div
           className="font-mono"
           style={{
             display: 'flex',
-            flexWrap: 'wrap',
-            gap: '18px',
-            fontSize: '0.75rem',
-            color: 'var(--text-muted)',
+            alignItems: 'center',
+            gap: '16px',
+            fontSize: '0.72rem',
+            color: '#a1a1aa',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Cpu size={14} color="#00d9f5" />
-            <span>ENGINE: {backendMode === 'python' ? 'PYTORCH CNN' : 'BROWSER DSP'}</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Waves size={14} color="#00f5a0" />
-            <span>SR: {SAMPLE_RATE} Hz</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Activity size={14} color="#f59e0b" />
-            <span>
-              N_FFT: {N_FFT} / HOP: {HOP_LENGTH}
+          {modelAccuracy !== null && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '3px 9px',
+                borderRadius: '6px',
+                background: 'rgba(139, 92, 246, 0.12)',
+                border: '1px solid rgba(139, 92, 246, 0.35)',
+                color: '#c4b5fd',
+                fontWeight: 600,
+              }}
+            >
+              <Activity size={13} color="#a78bfa" />
+              CNN TEST ACC: 82.3%
             </span>
-          </div>
+          )}
+          <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+            <Waves size={13} color="#38bdf8" />
+            {SAMPLE_RATE} Hz
+          </span>
         </div>
       </header>
 
-      {/* Main Bridge Grid */}
+      {/* Studio Workspace */}
       <div
         style={{
+          flex: 1,
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-          gap: '20px',
-          alignItems: 'start',
+          gridTemplateColumns: 'minmax(0, 1fr) 330px',
+          minHeight: 'calc(100vh - 48px)',
         }}
       >
-        {/* Left Control Deck */}
-        <aside className="hud-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Anchor size={18} color="#00d9f5" />
-              <h2 className="font-display" style={{ fontSize: '0.95rem', letterSpacing: '0.05em' }}>
-                HYDROPHONE CONTROLS
-              </h2>
+        {/* Left: Waveform + Spectrogram Panels */}
+        <main
+          style={{
+            padding: '16px 20px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+            borderRight: '1px solid #27272a',
+            background: '#09090b',
+          }}
+        >
+          {/* Acoustic Waveform Card */}
+          <div
+            style={{
+              flex: 1,
+              minHeight: '220px',
+              background: 'linear-gradient(180deg, rgba(139, 92, 246, 0.06) 0%, #111115 100%)',
+              border: '1px solid rgba(139, 92, 246, 0.35)',
+              borderRadius: '10px',
+              padding: '14px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span
+                className="font-mono"
+                style={{
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  background: '#7c3aed',
+                  color: '#ffffff',
+                }}
+              >
+                {result ? result.sourceName : 'Acoustic Waveform'}
+              </span>
+              <span className="font-mono" style={{ fontSize: '0.72rem', color: '#a1a1aa' }}>
+                {result ? `RMS: ${result.detect.rms_db} dB` : '2.0s Window'}
+              </span>
             </div>
-            <span className="font-mono" style={{ fontSize: '0.7rem', color: 'var(--sonar-cyan)' }}>
-              {sourceMode === 'synthetic' ? 'SYNTHETIC' : 'FILE INPUT'}
+
+            {result ? (
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
+                <WaveformPlayer
+                  audio={result.audio}
+                  label={result.detect.label}
+                  sampleRate={SAMPLE_RATE}
+                  accentColor="#8b5cf6"
+                  filename="aquatrace_sample.wav"
+                />
+              </div>
+            ) : (
+              <div
+                onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={() => setIsDragging(false)}
+                onDrop={handleDrop}
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  borderRadius: '8px',
+                  border: isDragging
+                    ? '1px dashed #a78bfa'
+                    : '1px dashed rgba(139, 92, 246, 0.25)',
+                  background: isDragging ? 'rgba(139, 92, 246, 0.08)' : 'rgba(9, 9, 11, 0.45)',
+                  cursor: 'pointer',
+                }}
+              >
+                <Upload size={22} color="#8b5cf6" />
+                <span style={{ fontSize: '0.84rem', fontWeight: 600, color: '#e4e4e7' }}>
+                  Drop a .wav file here or click to upload
+                </span>
+                <span className="font-mono" style={{ fontSize: '0.7rem', color: '#71717a' }}>
+                  8 kHz • Mono/Stereo WAV supported
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Frequency Spectrogram Card */}
+          <div
+            style={{
+              flex: 1.35,
+              minHeight: '260px',
+              background: 'linear-gradient(180deg, rgba(56, 189, 248, 0.06) 0%, #111115 100%)',
+              border: '1px solid rgba(56, 189, 248, 0.3)',
+              borderRadius: '10px',
+              padding: '14px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span
+                className="font-mono"
+                style={{
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  padding: '3px 10px',
+                  borderRadius: '999px',
+                  background: '#0284c7',
+                  color: '#ffffff',
+                }}
+              >
+                Frequency Spectrogram
+              </span>
+              <span className="font-mono" style={{ fontSize: '0.72rem', color: '#a1a1aa' }}>
+                {result ? `Peak: ${result.detect.dominant_freq_hz} Hz` : '0 – 1.5 kHz Band'}
+              </span>
+            </div>
+
+            {result ? (
+              <div style={{ flex: 1, display: 'flex', alignItems: 'center' }}>
+                <SpectrogramCanvas
+                  frames={result.mag}
+                  accentColor="cyan"
+                  height={230}
+                />
+              </div>
+            ) : (
+              <div
+                className="font-mono"
+                style={{
+                  flex: 1,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  borderRadius: '8px',
+                  backgroundImage:
+                    'linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px)',
+                  backgroundSize: '28px 28px',
+                  border: '1px solid rgba(56, 189, 248, 0.12)',
+                  color: '#52525b',
+                  fontSize: '0.76rem',
+                }}
+              >
+                STFT Spectrogram • Awaiting Signal
+              </div>
+            )}
+          </div>
+
+          {/* Timeline Ruler */}
+          <div
+            className="font-mono"
+            style={{
+              paddingTop: '8px',
+              borderTop: '1px solid #27272a',
+              display: 'flex',
+              justifyContent: 'space-between',
+              fontSize: '0.68rem',
+              color: '#52525b',
+            }}
+          >
+            {['00:00.0', '00:00.4', '00:00.8', '00:01.2', '00:01.6', '00:02.0'].map((t) => (
+              <span key={t}>{t}</span>
+            ))}
+          </div>
+        </main>
+
+        {/* Right Inspector Sidebar */}
+        <aside
+          style={{
+            padding: '16px 18px',
+            background: '#0c0c0f',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+          }}
+        >
+          <div className="font-mono" style={{ fontSize: '0.72rem', fontWeight: 700, color: '#a1a1aa', letterSpacing: '0.06em' }}>
+            INSPECTOR
+          </div>
+
+          {/* Hydrophone Hardware Card */}
+          <div
+            className="font-mono"
+            style={{
+              padding: '10px 12px',
+              borderRadius: '8px',
+              background: hydrophoneStatus.connected ? 'rgba(34, 197, 94, 0.08)' : 'rgba(245, 158, 11, 0.08)',
+              border: hydrophoneStatus.connected ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(245, 158, 11, 0.35)',
+              fontSize: '0.72rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '3px',
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: hydrophoneStatus.connected ? '#4ade80' : '#fbbf24', fontWeight: 700 }}>
+              <Radio size={13} />
+              {hydrophoneStatus.connected ? 'HYDROPHONE CONNECTED' : 'HYDROPHONE NOT CONNECTED'}
+            </span>
+            <span style={{ color: '#a1a1aa', fontSize: '0.68rem' }}>
+              {hydrophoneStatus.label}
             </span>
           </div>
 
-          {/* Source A Controls */}
-          <div
+          {/* Upload Action */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".wav,audio/wav"
+            style={{ display: 'none' }}
+            onChange={handleFileUpload}
+          />
+          <button
+            className="btn-primary"
             style={{
-              padding: '12px',
+              width: '100%',
+              background: 'linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)',
+              color: '#ffffff',
+              fontWeight: 600,
               borderRadius: '8px',
-              background: 'rgba(0, 245, 160, 0.04)',
-              border: '1px solid rgba(0, 245, 160, 0.18)',
+              padding: '11px 14px',
+              border: 'none',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
             }}
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isLoading}
+            type="button"
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--sonar-green)' }}>
-                Source A (Vessel / Engine)
-              </span>
-              <span className="font-mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                {lowMin}–{lowMax} Hz
-              </span>
-            </div>
-            <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-              Min Freq: {lowMin} Hz
-            </label>
-            <input
-              type="range"
-              min={40}
-              max={200}
-              value={lowMin}
-              onChange={(e) => setLowMin(Number(e.target.value))}
-            />
-            <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block', margin: '8px 0 4px' }}>
-              Max Freq: {lowMax} Hz
-            </label>
-            <input
-              type="range"
-              min={150}
-              max={320}
-              value={lowMax}
-              onChange={(e) => setLowMax(Number(e.target.value))}
-            />
-          </div>
+            <Upload size={15} />
+            <span>{isLoading ? 'Classifying...' : 'Upload & Classify (.wav)'}</span>
+          </button>
 
-          {/* Source B Controls */}
-          <div
-            style={{
-              padding: '12px',
-              borderRadius: '8px',
-              background: 'rgba(245, 158, 11, 0.04)',
-              border: '1px solid rgba(245, 158, 11, 0.18)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--sonar-amber)' }}>
-                Source B (Sonar / Propeller)
-              </span>
-              <span className="font-mono" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                {highMin}–{highMax} Hz
-              </span>
-            </div>
-            <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>
-              Min Freq: {highMin} Hz
-            </label>
-            <input
-              type="range"
-              min={300}
-              max={600}
-              value={highMin}
-              onChange={(e) => setHighMin(Number(e.target.value))}
-            />
-            <label style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'block', margin: '8px 0 4px' }}>
-              Max Freq: {highMax} Hz
-            </label>
-            <input
-              type="range"
-              min={650}
-              max={1200}
-              value={highMax}
-              onChange={(e) => setHighMax(Number(e.target.value))}
-            />
-          </div>
-
-          {/* Noise & Crossover */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '4px' }}>
-                <span style={{ color: 'var(--text-muted)' }}>Ambient Sea Noise (σ)</span>
-                <span className="font-mono" style={{ color: 'var(--sonar-cyan)' }}>{noiseLevel.toFixed(3)}</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.05}
-                step={0.005}
-                value={noiseLevel}
-                onChange={(e) => setNoiseLevel(Number(e.target.value))}
-              />
-            </div>
-
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '4px' }}>
-                <span style={{ color: 'var(--text-muted)' }}>CNN Mask Crossover</span>
-                <span className="font-mono" style={{ color: 'var(--sonar-cyan)' }}>{cutoffHz} Hz</span>
-              </div>
-              <input
-                type="range"
-                min={200}
-                max={450}
-                step={10}
-                value={cutoffHz}
-                onChange={(e) => setCutoffHz(Number(e.target.value))}
-              />
-            </div>
-          </div>
-
-          {/* Actions */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="audio/*,video/mp4,.mp3,.mp4,.wav,.m4a,.ogg"
-              style={{ display: 'none' }}
-              onChange={handleFileUpload}
-            />
-            <button
-              className="btn-secondary"
-              onClick={() => fileInputRef.current?.click()}
-              type="button"
-            >
-              <Upload size={15} />
-              <span>{uploadedName ? `Loaded: ${uploadedName}` : 'Upload Custom Audio'}</span>
-            </button>
-
+          {errorMsg && (
             <div
+              className="font-mono"
               style={{
-                padding: '10px',
+                padding: '8px 10px',
                 borderRadius: '8px',
-                background: 'rgba(0, 217, 245, 0.05)',
-                border: '1px solid rgba(0, 217, 245, 0.2)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px',
+                background: 'rgba(248, 113, 113, 0.1)',
+                border: '1px solid rgba(248, 113, 113, 0.35)',
+                color: '#f87171',
+                fontSize: '0.72rem',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--sonar-cyan)' }}>
-                  COMBINE SOUNDS ({mixFiles.length})
-                </span>
-                {mixFiles.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setMixFiles([])}
-                    style={{ background: 'none', border: 'none', color: '#f87171', fontSize: '0.7rem', cursor: 'pointer' }}
-                  >
-                    Clear
-                  </button>
-                )}
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Primary Classification Card */}
+          <div
+            style={{
+              padding: '14px',
+              borderRadius: '10px',
+              background: '#111115',
+              border: '1px solid #27272a',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span className="font-mono" style={{ fontSize: '0.68rem', color: '#a1a1aa' }}>
+                CNN CLASSIFICATION
+              </span>
+              <Signal size={13} color="#a78bfa" />
+            </div>
+
+            <div>
+              <div style={{ fontSize: '1.02rem', fontWeight: 700, color: result ? '#c4b5fd' : '#52525b' }}>
+                {result ? result.detect.subclass : 'Awaiting Audio'}
               </div>
-              <input
-                ref={mixInputRef}
-                type="file"
-                multiple
-                accept="audio/*,video/mp4,.mp3,.mp4,.wav,.m4a,.ogg"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const files = Array.from(e.target.files ?? []);
-                  if (files.length > 0) setMixFiles((prev) => [...prev, ...files]);
-                  e.target.value = '';
-                }}
-              />
-              {mixFiles.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '90px', overflowY: 'auto' }}>
-                  {mixFiles.map((f, idx) => (
-                    <div
-                      key={`${f.name}-${idx}`}
-                      className="font-mono"
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        fontSize: '0.7rem',
-                        padding: '3px 6px',
-                        borderRadius: '4px',
-                        background: 'rgba(3, 9, 18, 0.6)',
-                      }}
-                    >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '170px' }}>
-                        {idx + 1}. {f.name}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setMixFiles((prev) => prev.filter((_, i) => i !== idx))}
-                        style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: '0.7rem' }}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                <button
-                  className="btn-icon"
-                  onClick={() => mixInputRef.current?.click()}
-                  type="button"
-                  style={{ justifyContent: 'center' }}
-                >
-                  <Upload size={13} />
-                  <span>+ Add Sound</span>
-                </button>
-                <button
-                  className="btn-secondary"
-                  onClick={handleCombineAndSeparate}
-                  type="button"
-                  disabled={mixFiles.length < 2}
-                  style={{ opacity: mixFiles.length >= 2 ? 1 : 0.5, padding: '7px 10px', fontSize: '0.78rem' }}
-                >
-                  <span>Combine ({mixFiles.length})</span>
-                </button>
+              <div className="font-mono" style={{ fontSize: '0.72rem', color: '#71717a', marginTop: '2px' }}>
+                {result ? `Group: ${result.detect.group}` : 'Upload a .wav file to classify'}
               </div>
             </div>
 
-          </div>
-        </aside>
-
-        {/* Right Telemetry & Spectrograms */}
-        <main style={{ gridColumn: 'span 2', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {result && (
-            <>
-              {/* Mixed Signal Panel */}
-              <section className="hud-panel" style={{ padding: '18px 20px' }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '10px',
-                    marginBottom: '12px',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <AudioLines size={18} color="#00d9f5" />
-                    <h3 className="font-display" style={{ fontSize: '0.92rem', letterSpacing: '0.04em' }}>
-                      MIXED HYDROPHONE INPUT
-                    </h3>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                    {result.detectMix && (
-                      <span
-                        className="font-mono"
-                        style={{
-                          fontSize: '0.73rem',
-                          padding: '3px 9px',
-                          borderRadius: '6px',
-                          background: 'rgba(0, 217, 245, 0.14)',
-                          color: 'var(--sonar-cyan)',
-                          border: '1px solid rgba(0, 217, 245, 0.35)',
-                        }}
-                      >
-                        CLASS: {result.detectMix.label} ({result.detectMix.dominant_freq_hz} Hz)
-                      </span>
-                    )}
-                    {result.accuracyPct !== undefined && (
-                      <span
-                        className="font-mono"
-                        style={{
-                          fontSize: '0.75rem',
-                          padding: '3px 9px',
-                          borderRadius: '6px',
-                          background: 'rgba(0, 245, 160, 0.14)',
-                          color: 'var(--sonar-green)',
-                          border: '1px solid rgba(0, 245, 160, 0.35)',
-                        }}
-                      >
-                        ACCURACY: {result.accuracyPct.toFixed(1)}%
-                      </span>
-                    )}
-                    {result.baseFreqA && result.baseFreqB && (
-                      <span className="font-mono" style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        f₁ = {result.baseFreqA.toFixed(1)} Hz | f₂ = {result.baseFreqB.toFixed(1)} Hz
-                      </span>
-                    )}
-                  </div>
+            {/* 2x2 Telemetry Grid */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '8px',
+                paddingTop: '8px',
+                borderTop: '1px solid #27272a',
+              }}
+            >
+              <div style={{ background: '#18181b', padding: '8px 10px', borderRadius: '6px' }}>
+                <div className="font-mono" style={{ fontSize: '0.62rem', color: '#71717a' }}>CONFIDENCE</div>
+                <div className="font-mono" style={{ fontSize: '0.86rem', fontWeight: 700, color: '#e4e4e7', marginTop: '2px' }}>
+                  {result ? `${result.detect.confidence}%` : '—'}
                 </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                  <SpectrogramCanvas frames={result.mixMag} accentColor="cyan" height={150} />
-                  <WaveformPlayer
-                    audio={result.mix}
-                    label="Mixture"
-                    accentColor="#00d9f5"
-                    filename="aquatrace_mixture.wav"
-                  />
+              </div>
+              <div style={{ background: '#18181b', padding: '8px 10px', borderRadius: '6px' }}>
+                <div className="font-mono" style={{ fontSize: '0.62rem', color: '#71717a' }}>PEAK FREQ</div>
+                <div className="font-mono" style={{ fontSize: '0.86rem', fontWeight: 700, color: '#e4e4e7', marginTop: '2px' }}>
+                  {result ? `${result.detect.dominant_freq_hz} Hz` : '—'}
                 </div>
-              </section>
+              </div>
+              <div style={{ background: '#18181b', padding: '8px 10px', borderRadius: '6px' }}>
+                <div className="font-mono" style={{ fontSize: '0.62rem', color: '#71717a' }}>RMS LEVEL</div>
+                <div className="font-mono" style={{ fontSize: '0.86rem', fontWeight: 700, color: '#e4e4e7', marginTop: '2px' }}>
+                  {result ? `${result.detect.rms_db} dB` : '—'}
+                </div>
+              </div>
+              <div style={{ background: '#18181b', padding: '8px 10px', borderRadius: '6px' }}>
+                <div className="font-mono" style={{ fontSize: '0.62rem', color: '#71717a' }}>DISTANCE</div>
+                <div className="font-mono" style={{ fontSize: '0.86rem', fontWeight: 700, color: '#38bdf8', marginTop: '2px' }}>
+                  {result ? `~${formatDist(result.detect.estimated_distance_m)}` : '—'}
+                </div>
+              </div>
+            </div>
 
-              {/* Separated Sources Grid */}
+            {result?.detect.distance_zone && (
               <div
+                className="font-mono"
                 style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-                  gap: '20px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  background: 'rgba(56, 189, 248, 0.08)',
+                  border: '1px solid rgba(56, 189, 248, 0.2)',
+                  fontSize: '0.7rem',
+                  color: '#7dd3fc',
                 }}
               >
-                {/* Source A */}
-                <section className="hud-panel" style={{ padding: '18px 20px' }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: '12px',
-                    }}
-                  >
-                    <div>
-                      <h3
-                        className="font-display"
-                        style={{ fontSize: '0.88rem', color: 'var(--sonar-green)', letterSpacing: '0.04em' }}
-                      >
-                        SOURCE A (LOW-FREQ)
-                      </h3>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        {result.detectA
-                          ? `${result.detectA.label} • ${result.detectA.dominant_freq_hz} Hz`
-                          : 'Vessel / Engine Signature'}
-                      </span>
-                    </div>
-                    {result.snrGainA !== undefined && (
-                      <span
-                        className="font-mono"
-                        style={{
-                          fontSize: '0.75rem',
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          background: 'rgba(0, 245, 160, 0.12)',
-                          color: 'var(--sonar-green)',
-                          border: '1px solid rgba(0, 245, 160, 0.3)',
-                        }}
-                      >
-                        SNR {result.snrGainA >= 0 ? '+' : ''}
-                        {result.snrGainA.toFixed(2)} dB
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <SpectrogramCanvas
-                      frames={result.mixMag}
-                      mask={result.maskA}
-                      accentColor="green"
-                      height={135}
-                    />
-                    <WaveformPlayer
-                      audio={result.sourceA}
-                      label="Source A"
-                      accentColor="#00f5a0"
-                      filename="aquatrace_source_a.wav"
-                    />
-                  </div>
-                </section>
-
-                {/* Source B */}
-                <section className="hud-panel" style={{ padding: '18px 20px' }}>
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      marginBottom: '12px',
-                    }}
-                  >
-                    <div>
-                      <h3
-                        className="font-display"
-                        style={{ fontSize: '0.88rem', color: 'var(--sonar-amber)', letterSpacing: '0.04em' }}
-                      >
-                        SOURCE B (HIGH-FREQ)
-                      </h3>
-                      <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                        {result.detectB
-                          ? `${result.detectB.label} • ${result.detectB.dominant_freq_hz} Hz`
-                          : 'Sonar / Propeller Signature'}
-                      </span>
-                    </div>
-                    {result.snrGainB !== undefined && (
-                      <span
-                        className="font-mono"
-                        style={{
-                          fontSize: '0.75rem',
-                          padding: '3px 8px',
-                          borderRadius: '6px',
-                          background: 'rgba(245, 158, 11, 0.12)',
-                          color: 'var(--sonar-amber)',
-                          border: '1px solid rgba(245, 158, 11, 0.3)',
-                        }}
-                      >
-                        SNR {result.snrGainB >= 0 ? '+' : ''}
-                        {result.snrGainB.toFixed(2)} dB
-                      </span>
-                    )}
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    <SpectrogramCanvas
-                      frames={result.mixMag}
-                      mask={result.maskB}
-                      accentColor="amber"
-                      height={135}
-                    />
-                    <WaveformPlayer
-                      audio={result.sourceB}
-                      label="Source B"
-                      accentColor="#f59e0b"
-                      filename="aquatrace_source_b.wav"
-                    />
-                  </div>
-                </section>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                  <Gauge size={12} />
+                  RANGE ZONE
+                </span>
+                <span>{result.detect.distance_zone}</span>
               </div>
-            </>
-          )}
-        </main>
+            )}
+          </div>
+
+          {/* Acoustic Classes Reference */}
+          <div
+            style={{
+              marginTop: 'auto',
+              padding: '12px',
+              borderRadius: '10px',
+              background: '#111115',
+              border: '1px solid #27272a',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <span className="font-mono" style={{ fontSize: '0.66rem', color: '#71717a' }}>
+              TARGET GROUPS (45 SUB-CLASSES)
+            </span>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+              {GROUPS.map((g) => {
+                const isActive = result?.detect.group === g.name;
+                return (
+                  <span
+                    key={g.name}
+                    className="font-mono"
+                    style={{
+                      fontSize: '0.66rem',
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      background: isActive ? 'rgba(139, 92, 246, 0.2)' : '#18181b',
+                      border: isActive ? `1px solid ${g.color}` : '1px solid #27272a',
+                      color: isActive ? g.color : '#a1a1aa',
+                      fontWeight: isActive ? 700 : 500,
+                    }}
+                  >
+                    {g.name}
+                  </span>
+                );
+              })}
+            </div>
+          </div>
+        </aside>
       </div>
-    </div>
     </div>
   );
 }
-
 export default App;

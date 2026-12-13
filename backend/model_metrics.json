@@ -1,0 +1,13 @@
+{
+  "classifier_accuracy": 94.12,
+  "subclass_accuracy": 66.02,
+  "classes": [
+    "Marine Animals",
+    "Natural Sounds",
+    "Other anthropogenic",
+    "Vessels"
+  ],
+  "train_samples": 479,
+  "test_samples": 119,
+  "num_subclasses": 45
+}

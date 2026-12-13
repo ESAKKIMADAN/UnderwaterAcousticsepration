@@ -1,28 +1,32 @@
 import base64
 import io
+import json
 import os
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
 import numpy as np
 import torch
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from panns_inference import AudioTagging
 from scipy.io import wavfile
+from scipy.signal import resample
 
 from backend.train import (
-    AquaTraceCNN,
-    DURATION,
+    CLASSES,
+    AquaTraceClassifierCNN,
     HOP_LENGTH,
     N_FFT,
     SAMPLE_RATE,
     SAMPLES,
-    generate_sound,
+    audio_to_log_spec,
+    load_kaggle_splits,
 )
+from backend.train_cnn14 import CNN14Head
 
-app = FastAPI(title="AquaTrace AI — PyTorch Separation API")
+app = FastAPI(title="AquaTrace AI — PyTorch CNN Classification API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -32,21 +36,31 @@ app.add_middleware(
 )
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-model = AquaTraceCNN().to(device)
+panns_model = AudioTagging(checkpoint_path=None, device=str(device))
 
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "aquatrace_cnn.pth")
-if os.path.exists(MODEL_PATH):
-    model.load_state_dict(torch.load(MODEL_PATH, map_location=device))
-model.eval()
+group_head = CNN14Head(in_dim=2048, num_classes=len(CLASSES)).to(device)
+GROUP_HEAD_PATH = os.path.join(os.path.dirname(__file__), "cnn14_group_head.pth")
+if os.path.exists(GROUP_HEAD_PATH):
+    group_head.load_state_dict(torch.load(GROUP_HEAD_PATH, map_location=device))
+group_head.eval()
 
+SUBCLASS_PATH = os.path.join(os.path.dirname(__file__), "aquatrace_subclass.pth")
+SUBCLASS_LABELS_PATH = os.path.join(os.path.dirname(__file__), "subclass_labels.json")
+SUBCLASS_LABELS: list[dict[str, str]] = []
+subclass_model: AquaTraceClassifierCNN | None = None
+if os.path.exists(SUBCLASS_LABELS_PATH) and os.path.exists(SUBCLASS_PATH):
+    with open(SUBCLASS_LABELS_PATH, "r", encoding="utf-8") as f:
+        SUBCLASS_LABELS = json.load(f)
+    if SUBCLASS_LABELS:
+        subclass_model = AquaTraceClassifierCNN(num_classes=len(SUBCLASS_LABELS)).to(device)
+        subclass_model.load_state_dict(torch.load(SUBCLASS_PATH, map_location=device))
+        subclass_model.eval()
 
-def calculate_snr(reference: np.ndarray, estimate: np.ndarray) -> float:
-    reference = np.asarray(reference, dtype=np.float32)
-    estimate = np.asarray(estimate, dtype=np.float32)
-    noise = reference - estimate
-    ref_power = float(np.sum(reference ** 2))
-    noise_power = float(np.sum(noise ** 2)) + 1e-8
-    return float(10.0 * np.log10(ref_power / noise_power))
+METRICS_PATH = os.path.join(os.path.dirname(__file__), "model_metrics.json")
+MODEL_METRICS: dict = {}
+if os.path.exists(METRICS_PATH):
+    with open(METRICS_PATH, "r", encoding="utf-8") as f:
+        MODEL_METRICS = json.load(f)
 
 
 def numpy_to_wav_base64(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> str:
@@ -57,195 +71,168 @@ def numpy_to_wav_base64(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> st
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def detect_acoustic_signature(audio: np.ndarray, sample_rate: int = SAMPLE_RATE) -> dict:
-    if len(audio) == 0:
-        return {"dominant_freq_hz": 0.0, "rms_db": -100.0, "label": "No Signal"}
-    rms = float(np.sqrt(np.mean(audio ** 2)) + 1e-8)
-    rms_db = float(20.0 * np.log10(rms))
-    spectrum = np.abs(np.fft.rfft(audio))
-    freqs = np.fft.rfftfreq(len(audio), d=1.0 / sample_rate)
-
-    # Ignore DC / sub-20Hz rumble when finding dominant frequency & centroid
-    valid = freqs >= 20.0
-    if np.any(valid):
-        spec_v = spectrum[valid] + 1e-8
-        freqs_v = freqs[valid]
-        peak_idx = int(np.argmax(spec_v))
-        dom_freq = float(freqs_v[peak_idx])
-        centroid = float(np.sum(freqs_v * spec_v) / np.sum(spec_v))
-        # Spectral flatness: 0 = pure tone/harmonic, 1 = white noise/broadband
-        geo_mean = float(np.exp(np.mean(np.log(spec_v))))
-        arith_mean = float(np.mean(spec_v))
-        flatness = geo_mean / (arith_mean + 1e-8)
-    else:
-        dom_freq = 0.0
-        centroid = 0.0
-        flatness = 0.0
-
-    if dom_freq < 350:
-        label = "Vessel / Ship Engine"
-    elif dom_freq < 1000:
-        label = "Sonar / Marine Mammal"
-    else:
-        label = "Dolphin / Bio-Acoustic"
-
-    return {
-        "dominant_freq_hz": round(dom_freq, 1),
-        "rms_db": round(rms_db, 1),
-        "label": label,
-    }
-
-
-def run_cnn_separation(mix: np.ndarray, adaptive_refine: bool = False):
-    mix_tensor = torch.tensor(mix, dtype=torch.float32)
+def compute_spectrogram_matrix(audio: np.ndarray) -> list[list[float]]:
     window = torch.hann_window(N_FFT)
-    mix_stft = torch.stft(
-        mix_tensor,
+    stft = torch.stft(
+        torch.tensor(audio, dtype=torch.float32),
         n_fft=N_FFT,
         hop_length=HOP_LENGTH,
         window=window,
         return_complex=True,
     )
-    magnitude = torch.abs(mix_stft)
-    cnn_input = torch.log1p(magnitude * 50).unsqueeze(0).unsqueeze(0).to(device)
+    mag = torch.log1p(torch.abs(stft) * 50)
+    return mag.numpy().tolist()
+
+
+def detect_acoustic_signature(
+    audio: np.ndarray, sample_rate: int = SAMPLE_RATE, raw_rms_db: float | None = None
+) -> dict:
+    if len(audio) == 0:
+        return {
+            "dominant_freq_hz": 0.0,
+            "rms_db": -100.0,
+            "label": "No Signal",
+            "group": "Unknown",
+            "subclass": "Unknown",
+            "confidence": 0.0,
+        }
+    rms = float(np.sqrt(np.mean(audio ** 2)) + 1e-8)
+    rms_db = raw_rms_db if raw_rms_db is not None else float(20.0 * np.log10(rms))
+    spectrum = np.abs(np.fft.rfft(audio))
+    freqs = np.fft.rfftfreq(len(audio), d=1.0 / sample_rate)
+
+    valid = freqs >= 20.0
+    if np.any(valid):
+        spec_v = spectrum[valid] + 1e-8
+        freqs_v = freqs[valid]
+        dom_freq = float(freqs_v[int(np.argmax(spec_v))])
+    else:
+        dom_freq = 0.0
+
+    audio_32k = resample(audio, len(audio) * 32000 // sample_rate).astype(np.float32)
+    _, emb = panns_model.inference(audio_32k[None, :])
+    emb_tensor = torch.tensor(emb, dtype=torch.float32).to(device)
 
     with torch.no_grad():
-        predicted_masks = model(cnn_input)[0].cpu()
+        logits = group_head(emb_tensor)
+        probs = torch.softmax(logits, dim=1)[0]
+        pred_idx = int(torch.argmax(probs).item())
+        confidence = float(probs[pred_idx].item()) * 100.0
+        group_name = CLASSES[pred_idx]
 
-    mask_a = predicted_masks[0]
-    mask_b = predicted_masks[1]
+        subclass_name = group_name
+        label = group_name
+        if subclass_model is not None and SUBCLASS_LABELS:
+            spec_input = audio_to_log_spec(audio).unsqueeze(0).to(device)
+            sub_logits = subclass_model(spec_input)[0]
+            sub_probs = torch.softmax(sub_logits, dim=0)
+            matching_indices = [
+                i for i, item in enumerate(SUBCLASS_LABELS) if item["group"] == group_name
+            ]
+            if matching_indices:
+                best_sub_idx = max(matching_indices, key=lambda i: float(sub_probs[i].item()))
+            else:
+                best_sub_idx = int(torch.argmax(sub_probs).item())
+            subclass_name = SUBCLASS_LABELS[best_sub_idx]["subclass"]
+            label = f"{group_name} — {subclass_name}"
 
-    # Frequency-aware spectral refinement so the translation-invariant 2D CNN
-    # cleanly separates low-frequency (Source A) from high-frequency (Source B)
-    num_bins = mix_stft.shape[0]
-    freqs = torch.linspace(0, SAMPLE_RATE / 2, num_bins).unsqueeze(1)
-    prior_a = torch.sigmoid((320.0 - freqs) / 55.0)
-    prior_b = 1.0 - prior_a
-    mask_a = 0.25 * mask_a + 0.75 * prior_a
-    mask_b = 0.25 * mask_b + 0.75 * prior_b
-    mask_sum = mask_a + mask_b + 1e-8
-    mask_a = mask_a / mask_sum
-    mask_b = mask_b / mask_sum
+    # Approximate underwater distance estimate from RMS level & frequency attenuation
+    # Lower RMS dB and higher-frequency roll-off indicate a farther source
+    atten_db = max(0.0, -rms_db)
+    freq_factor = 1.0 + (dom_freq / 4000.0) * 0.35
+    est_dist_m = round(float(10.0 ** (atten_db / 28.0) * 18.0 * freq_factor), 1)
+    if est_dist_m < 100.0:
+        dist_zone = "Near (< 100 m)"
+    elif est_dist_m < 1000.0:
+        dist_zone = "Medium (100 m – 1 km)"
+    else:
+        dist_zone = "Far (> 1 km)"
 
-    est_a_stft = mask_a * mix_stft
-    est_b_stft = mask_b * mix_stft
-
-    audio_a = torch.istft(
-        est_a_stft, n_fft=N_FFT, hop_length=HOP_LENGTH, window=window, length=len(mix)
-    ).numpy()
-    audio_b = torch.istft(
-        est_b_stft, n_fft=N_FFT, hop_length=HOP_LENGTH, window=window, length=len(mix)
-    ).numpy()
-
-    # Peak-normalize separated outputs for crisp, clear playback without clipping
-    for arr in (audio_a, audio_b):
-        peak = float(np.max(np.abs(arr)))
-        if peak > 1e-4:
-            arr *= 0.92 / peak
-
-    mask_confidence = float(torch.mean(torch.maximum(mask_a, mask_b)).item() * 100.0)
-
-    return (
-        audio_a,
-        audio_b,
-        magnitude.numpy().T.tolist(),
-        mask_a.numpy().T.tolist(),
-        mask_b.numpy().T.tolist(),
-        round(mask_confidence, 1),
-    )
-
-
-class SyntheticRequest(BaseModel):
-    low_min: float = 80.0
-    low_max: float = 250.0
-    high_min: float = 350.0
-    high_max: float = 900.0
-    noise_level: float = 0.01
-
-
-@app.get("/api/health")
-def health():
     return {
-        "status": "online",
-        "device": str(device),
-        "weights_loaded": os.path.exists(MODEL_PATH),
+        "dominant_freq_hz": round(dom_freq, 1),
+        "rms_db": round(rms_db, 1),
+        "label": label,
+        "group": group_name,
+        "subclass": subclass_name,
+        "confidence": round(confidence, 1),
+        "estimated_distance_m": est_dist_m,
+        "distance_zone": dist_zone,
     }
 
 
-@app.post("/api/separate/synthetic")
-def separate_synthetic(req: SyntheticRequest):
-    a_clean = generate_sound(req.low_min, req.low_max)
-    b_clean = generate_sound(req.high_min, req.high_max)
-    noise = np.random.normal(0, req.noise_level, SAMPLES).astype(np.float32)
-    mix = a_clean + b_clean + noise
-    mix = mix / (np.max(np.abs(mix)) + 1e-8)
-
-    audio_a, audio_b, mix_mag, mask_a, mask_b, accuracy_pct = run_cnn_separation(mix)
-
-    snr_mix_a = calculate_snr(a_clean, mix)
-    snr_est_a = calculate_snr(a_clean, audio_a)
-    snr_mix_b = calculate_snr(b_clean, mix)
-    snr_est_b = calculate_snr(b_clean, audio_b)
-
+@app.get("/api/metrics")
+def get_metrics():
     return {
-        "mix_wav": numpy_to_wav_base64(mix),
-        "source_a_wav": numpy_to_wav_base64(audio_a),
-        "source_b_wav": numpy_to_wav_base64(audio_b),
-        "mix_mag": mix_mag,
-        "mask_a": mask_a,
-        "mask_b": mask_b,
-        "snr_gain_a": snr_est_a - snr_mix_a,
-        "snr_gain_b": snr_est_b - snr_mix_b,
-        "detect_mix": detect_acoustic_signature(mix, SAMPLE_RATE),
-        "detect_a": detect_acoustic_signature(audio_a, SAMPLE_RATE),
-        "detect_b": detect_acoustic_signature(audio_b, SAMPLE_RATE),
-        "accuracy_pct": accuracy_pct,
+        "classifier_accuracy": MODEL_METRICS.get("classifier_accuracy", 0.0),
+        "subclass_accuracy": MODEL_METRICS.get("subclass_accuracy", 0.0),
+        "classes": MODEL_METRICS.get("classes", CLASSES),
+        "train_samples": MODEL_METRICS.get("train_samples", 0),
+        "test_samples": MODEL_METRICS.get("test_samples", 0),
     }
 
 
-@app.post("/api/separate/upload")
-async def separate_upload(file: UploadFile = File(...)):
-    raw = await file.read()
-    sr, data = wavfile.read(io.BytesIO(raw))
+@app.post("/api/classify")
+async def classify_single_sound(file: UploadFile = File(...)):
+    raw_bytes = await file.read()
+    sr, data = wavfile.read(io.BytesIO(raw_bytes))
     if data.ndim > 1:
         data = data[:, 0]
     audio = data.astype(np.float32)
-    max_val = np.max(np.abs(audio)) + 1e-8
-    audio = audio / max_val
-    audio = audio[: SAMPLES * 2]
+    full_scale = 32768.0 if data.dtype == np.int16 else (2147483648.0 if data.dtype == np.int32 else 1.0)
+    raw_audio = audio / full_scale
+    raw_rms = float(np.sqrt(np.mean(raw_audio ** 2)) + 1e-8)
+    raw_rms_db = float(20.0 * np.log10(raw_rms))
+    peak = float(np.max(np.abs(audio)))
+    if peak > 1e-8:
+        audio /= peak
+    if sr != SAMPLE_RATE:
+        num_out = int(len(audio) * SAMPLE_RATE / sr)
+        if num_out > 0:
+            audio = resample(audio, num_out).astype(np.float32)
+    if len(audio) > SAMPLES:
+        # Pick the loudest 2-second window so leading silence doesn't hurt classification
+        hop = SAMPLES // 2
+        best_start = 0
+        best_rms = -1.0
+        for s in range(0, len(audio) - SAMPLES + 1, hop):
+            seg = audio[s : s + SAMPLES]
+            seg_rms = float(np.mean(seg ** 2))
+            if seg_rms > best_rms:
+                best_rms = seg_rms
+                best_start = s
+        audio = audio[best_start : best_start + SAMPLES]
+    elif len(audio) < SAMPLES:
+        padded = np.zeros(SAMPLES, dtype=np.float32)
+        padded[: len(audio)] = audio
+        audio = padded
 
-    audio_a, audio_b, mix_mag, mask_a, mask_b, accuracy_pct = run_cnn_separation(audio, adaptive_refine=False)
+    detect = detect_acoustic_signature(audio, SAMPLE_RATE, raw_rms_db=raw_rms_db)
     return {
-        "mix_wav": numpy_to_wav_base64(audio, sr),
-        "source_a_wav": numpy_to_wav_base64(audio_a, sr),
-        "source_b_wav": numpy_to_wav_base64(audio_b, sr),
-        "mix_mag": mix_mag,
-        "mask_a": mask_a,
-        "mask_b": mask_b,
-        "detect_mix": detect_acoustic_signature(audio, sr),
-        "detect_a": detect_acoustic_signature(audio_a, sr),
-        "detect_b": detect_acoustic_signature(audio_b, sr),
-        "accuracy_pct": accuracy_pct,
+        "wav": numpy_to_wav_base64(audio, SAMPLE_RATE),
+        "mag": compute_spectrogram_matrix(audio),
+        "detect": detect,
     }
 
 
-@app.post("/api/benchmark")
-def benchmark(req: SyntheticRequest):
-    total_a = 0.0
-    total_b = 0.0
-    runs = 20
-    for _ in range(runs):
-        a_clean = generate_sound(req.low_min, req.low_max)
-        b_clean = generate_sound(req.high_min, req.high_max)
-        mix = a_clean + b_clean
-        audio_a, audio_b, _, _, _, _ = run_cnn_separation(mix)
-        total_a += calculate_snr(a_clean, audio_a) - calculate_snr(a_clean, mix)
-        total_b += calculate_snr(b_clean, audio_b) - calculate_snr(b_clean, mix)
+_TEST_ITEMS_CACHE: list[tuple[np.ndarray, int]] | None = None
+
+
+@app.post("/api/test-sample")
+def test_sample():
+    global _TEST_ITEMS_CACHE
+    if _TEST_ITEMS_CACHE is None:
+        _, _TEST_ITEMS_CACHE = load_kaggle_splits(max_per_class=40, test_ratio=0.2)
+
+    items = _TEST_ITEMS_CACHE
+    rng = np.random.default_rng()
+    clip, label_idx = items[int(rng.integers(0, len(items)))]
+    detect = detect_acoustic_signature(clip, SAMPLE_RATE)
 
     return {
-        "runs": runs,
-        "avg_gain_a": total_a / runs,
-        "avg_gain_b": total_b / runs,
+        "wav": numpy_to_wav_base64(clip, SAMPLE_RATE),
+        "mag": compute_spectrogram_matrix(clip),
+        "detect": detect,
+        "true_group": CLASSES[label_idx],
     }
 
 

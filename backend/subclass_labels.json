@@ -1,0 +1,182 @@
+[
+  {
+    "group": "Marine Animals",
+    "subclass": "Atlantic Spotted Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Bearded Seal"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Beluga, White Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Blue Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Bottlenose Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Bowhead Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Clymene Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Common Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "False Killer Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Fin Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Fraser_s Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Grampus, Risso_s Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Harp Seal"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Humpback Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Killer Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Leopard Seal"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Long-Finned Pilot Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Melon Headed Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Narwhal"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Northern Right Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Pantropical Spotted Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Ross Seal"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Rough-Toothed Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Short-Finned (Pacific) Pilot Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Southern Right Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Sperm Whale"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Spinner Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Spotted Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Striped Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Walrus"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "Weddell Seal"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "White-beaked Dolphin"
+  },
+  {
+    "group": "Marine Animals",
+    "subclass": "White-sided Dolphin"
+  },
+  {
+    "group": "Natural Sounds",
+    "subclass": "Hurricane"
+  },
+  {
+    "group": "Natural Sounds",
+    "subclass": "Rainfall"
+  },
+  {
+    "group": "Natural Sounds",
+    "subclass": "Soundscape"
+  },
+  {
+    "group": "Natural Sounds",
+    "subclass": "Waves"
+  },
+  {
+    "group": "Natural Sounds",
+    "subclass": "Wind"
+  },
+  {
+    "group": "Other anthropogenic",
+    "subclass": "Multibeam Echosounder"
+  },
+  {
+    "group": "Other anthropogenic",
+    "subclass": "Scuba Divers"
+  },
+  {
+    "group": "Other anthropogenic",
+    "subclass": "Sonar"
+  },
+  {
+    "group": "Vessels",
+    "subclass": "cargo"
+  },
+  {
+    "group": "Vessels",
+    "subclass": "passengership"
+  },
+  {
+    "group": "Vessels",
+    "subclass": "tanker"
+  },
+  {
+    "group": "Vessels",
+    "subclass": "tug"
+  }
+]

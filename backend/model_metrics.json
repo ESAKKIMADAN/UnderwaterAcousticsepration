@@ -1,5 +1,6 @@
 {
   "classifier_accuracy": 94.12,
+  "custom_2d_cnn_group_accuracy": 91.6,
   "subclass_accuracy": 66.02,
   "classes": [
     "Marine Animals",
